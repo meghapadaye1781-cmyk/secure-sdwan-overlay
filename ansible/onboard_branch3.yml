@@ -1,0 +1,46 @@
+---
+- name: Automated SD-WAN Branch 3 (BR3-TOK) Provisioning & Policy Enforcement
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    branch_ns: "br3"
+    wan_ip: "203.0.113.13/30"
+    wan_peer_ip: "203.0.113.14/30"
+    corp_subnet: "10.103.0.1/24"
+    guest_subnet: "192.168.103.1/24"
+
+  tasks:
+    - name: Connect Branch 3 WAN Link to WAN Core
+      ansible.builtin.shell: |
+        ip link del eth_bb_br3 2>/dev/null || true
+        ip link add eth_bb_br3 type veth peer name wan_br3_bb
+        ip link set eth_bb_br3 netns {{ branch_ns }}
+        ip link set wan_br3_bb netns wan
+        ip netns exec {{ branch_ns }} ip addr add {{ wan_ip }} dev eth_bb_br3
+        ip netns exec wan ip addr add {{ wan_peer_ip }} dev wan_br3_bb
+        ip netns exec {{ branch_ns }} ip link set eth_bb_br3 up
+        ip netns exec wan ip link set wan_br3_bb up
+        ip netns exec {{ branch_ns }} ip route replace 203.0.113.1/32 via 203.0.113.14
+
+    - name: Provision Segmented Corporate & Guest LANs on Branch 3
+      ansible.builtin.shell: |
+        ip netns exec {{ branch_ns }} ip link del lan_corp 2>/dev/null || true
+        ip netns exec {{ branch_ns }} ip link add lan_corp type dummy
+        ip netns exec {{ branch_ns }} ip addr add {{ corp_subnet }} dev lan_corp
+        ip netns exec {{ branch_ns }} ip link set lan_corp up
+        ip netns exec {{ branch_ns }} ip link del lan_guest 2>/dev/null || true
+        ip netns exec {{ branch_ns }} ip link add lan_guest type dummy
+        ip netns exec {{ branch_ns }} ip addr add {{ guest_subnet }} dev lan_guest
+        ip netns exec {{ branch_ns }} ip link set lan_guest up
+
+    - name: Enforce Stateful Firewall Isolation Policy on Branch 3
+      ansible.builtin.shell: |
+        ip netns exec {{ branch_ns }} iptables -F
+        ip netns exec {{ branch_ns }} iptables -A OUTPUT -s 192.168.103.0/24 -d 10.0.0.0/8 -j DROP
+        ip netns exec {{ branch_ns }} iptables -L -v -n
+      register: fw_out
+
+    - name: Display Provisioned Firewall Policies
+      ansible.builtin.debug:
+        var: fw_out.stdout_lines
